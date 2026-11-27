@@ -1,0 +1,72 @@
+{
+  "plugin_id": "neilmc78.metadata.youtube",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "category": "Metadata",
+  "presentation": {
+    "display_name": "YouTube Metadata",
+    "summary": "Matches downloaded YouTube videos by their video ID and adds the title, channel, description and thumbnail.",
+    "description_markdown": "Matches videos downloaded from YouTube by the video ID in their file name. yt-dlp's default name already carries it: `Title [dQw4w9WgXcQ].mp4`. A `{yt-dQw4w9WgXcQ}` tag in the file name, or a watch link or video ID entered in the Match dialog, works too. Silo strips tags from folder names before a source sees them, so the ID must be in the file name.\n\nWithout an API key the plugin uses YouTube's keyless oEmbed lookup, which gives the title, channel and thumbnail. With a free YouTube Data API key it also adds the description, upload date, category and length. A title with no video ID never calls YouTube.",
+    "setup_markdown": "1. Put the videos in their own movie library, named as yt-dlp names them by default (`%(title)s [%(id)s].%(ext)s`).\n2. In that library's metadata settings, put **YouTube** first.\n3. Optional: for descriptions, upload dates and lengths, create a YouTube Data API v3 key in Google Cloud Console, paste it under **YouTube**, save, and run **Check Connection**.",
+    "homepage_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube",
+    "source_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube",
+    "support_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube/issues",
+    "changelog_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube/releases",
+    "publisher_name": "neilmc78",
+    "publisher_url": "https://github.com/neilmc78",
+    "license_spdx": "AGPL-3.0-or-later"
+  },
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "arch": "amd64"
+    },
+    {
+      "os": "linux",
+      "arch": "arm64"
+    }
+  ],
+  "capabilities": [
+    {
+      "type": "metadata_provider.v1",
+      "id": "youtube",
+      "display_name": "YouTube",
+      "description": "Downloaded YouTube videos, matched by video ID.",
+      "metadata": {
+        "default_priority": {
+          "movie": 95
+        }
+      }
+    }
+  ],
+  "global_config_schema": [
+    {
+      "key": "youtube",
+      "title": "YouTube",
+      "description": "An optional YouTube Data API key, for descriptions, upload dates and lengths.",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\",\"writeOnly\":true},\"daily_limit\":{\"type\":\"number\",\"minimum\":1,\"maximum\":1000000}},\"additionalProperties\":false}",
+      "required": false,
+      "admin_form": {
+        "submit_label": "Save YouTube settings",
+        "fields": [
+          {
+            "key": "api_key",
+            "label": "API key",
+            "description": "A YouTube Data API v3 key from Google Cloud Console. Leave empty to use the keyless lookup (title, channel and thumbnail only). Stored encrypted.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true,
+            "required": false
+          },
+          {
+            "key": "daily_limit",
+            "label": "Daily request limit",
+            "description": "The plugin stops calling the Data API after this many requests in a day (UTC). A free key allows 10,000.",
+            "control": "ADMIN_FORM_CONTROL_NUMBER",
+            "default_value": 9000
+          }
+        ]
+      }
+    }
+  ]
+}
