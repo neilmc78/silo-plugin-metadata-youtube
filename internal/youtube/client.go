@@ -1,6 +1,6 @@
-// Package youtube looks up one YouTube video by ID, through the YouTube Data
-// API when an API key is set and through the keyless oEmbed endpoint
-// otherwise.
+// Package youtube looks up YouTube videos and channels, through the YouTube
+// Data API when an API key is set and, for single videos only, through the
+// keyless oEmbed endpoint otherwise.
 package youtube
 
 import (
@@ -17,19 +17,27 @@ import (
 
 // Default endpoints.
 const (
-	DefaultAPIURL    = "https://www.googleapis.com/youtube/v3/videos"
+	DefaultAPIURL    = "https://www.googleapis.com/youtube/v3/"
 	DefaultOEmbedURL = "https://www.youtube.com/oembed"
 	DefaultThumbURL  = "https://i.ytimg.com/vi/"
 )
 
-// ErrNotFound means the video does not exist, is private, or was removed.
-var ErrNotFound = errors.New("youtube: video not found")
+// MaxBatch is the most IDs one Data API request takes, and the largest page
+// it returns.
+const MaxBatch = 50
+
+// ErrNotFound means the video or channel does not exist, is private, or was
+// removed.
+var ErrNotFound = errors.New("youtube: not found")
 
 // ErrUnauthorized means the Data API refused the key or its daily quota is
 // used up.
 var ErrUnauthorized = errors.New("youtube: API key refused or out of quota")
 
-// Thumbnail is one rendition of a video's thumbnail.
+// ErrKeyRequired means the lookup needs a Data API key.
+var ErrKeyRequired = errors.New("youtube: this lookup needs a YouTube Data API key")
+
+// Thumbnail is one image rendition.
 type Thumbnail struct {
 	URL    string
 	Width  int
@@ -43,12 +51,33 @@ type Video struct {
 	Title       string
 	Description string
 	Channel     string
+	ChannelID   string
 	Published   time.Time
 	CategoryID  string
 	Duration    time.Duration
+	// MadeForKids is the uploader's declaration that the video is made for
+	// children.
+	MadeForKids bool
+	// AgeRestricted means YouTube shows the video only to signed-in adults.
+	AgeRestricted bool
 	// Thumbnail is the largest rendition without letterbox bars that the
 	// video has.
 	Thumbnail Thumbnail
+}
+
+// Channel is what the plugin knows about one channel.
+type Channel struct {
+	ID          string
+	Title       string
+	Description string
+	Published   time.Time
+	MadeForKids bool
+	// Avatar is the channel's square profile picture.
+	Avatar Thumbnail
+	// Banner is the channel's wide header image.
+	Banner string
+	// Uploads is the playlist that holds every public upload.
+	Uploads string
 }
 
 // Client calls YouTube.
@@ -60,8 +89,8 @@ type Client struct {
 	APIKey    string
 }
 
-// New returns a client for the real YouTube endpoints. An empty key uses
-// oEmbed.
+// New returns a client for the real YouTube endpoints. An empty key limits it
+// to single videos through oEmbed.
 func New(apiKey string) *Client {
 	return &Client{
 		HTTP:      &http.Client{Timeout: 15 * time.Second},
@@ -74,10 +103,17 @@ func New(apiKey string) *Client {
 
 // Video looks one video up by its 11-character ID.
 func (c *Client) Video(ctx context.Context, id string) (Video, error) {
-	if c.APIKey != "" {
-		return c.fromAPI(ctx, id)
+	if c.APIKey == "" {
+		return c.fromOEmbed(ctx, id)
 	}
-	return c.fromOEmbed(ctx, id)
+	videos, err := c.Videos(ctx, []string{id})
+	if err != nil {
+		return Video{}, err
+	}
+	if len(videos) == 0 {
+		return Video{}, ErrNotFound
+	}
+	return videos[0], nil
 }
 
 type apiThumb struct {
@@ -86,54 +122,181 @@ type apiThumb struct {
 	Height int    `json:"height"`
 }
 
-type apiResponse struct {
+type videosResponse struct {
 	Items []struct {
 		ID      string `json:"id"`
 		Snippet struct {
 			Title        string              `json:"title"`
 			Description  string              `json:"description"`
+			ChannelID    string              `json:"channelId"`
 			ChannelTitle string              `json:"channelTitle"`
 			PublishedAt  string              `json:"publishedAt"`
 			CategoryID   string              `json:"categoryId"`
 			Thumbnails   map[string]apiThumb `json:"thumbnails"`
 		} `json:"snippet"`
 		ContentDetails struct {
-			Duration string `json:"duration"`
+			Duration      string `json:"duration"`
+			ContentRating struct {
+				YTRating string `json:"ytRating"`
+			} `json:"contentRating"`
+		} `json:"contentDetails"`
+		Status struct {
+			MadeForKids bool `json:"madeForKids"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+// Videos looks up to MaxBatch videos up in one request, in no set order. IDs
+// YouTube does not know are left out.
+func (c *Client) Videos(ctx context.Context, ids []string) ([]Video, error) {
+	if c.APIKey == "" {
+		return nil, ErrKeyRequired
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > MaxBatch {
+		return nil, fmt.Errorf("youtube: %d video IDs in one request; at most %d", len(ids), MaxBatch)
+	}
+	var body videosResponse
+	if err := c.api(ctx, "videos", url.Values{"part": {"snippet,contentDetails,status"}, "id": {strings.Join(ids, ",")}}, &body); err != nil {
+		return nil, err
+	}
+	videos := make([]Video, 0, len(body.Items))
+	for _, item := range body.Items {
+		v := Video{
+			ID:            item.ID,
+			Title:         strings.TrimSpace(item.Snippet.Title),
+			Description:   strings.TrimSpace(item.Snippet.Description),
+			Channel:       strings.TrimSpace(item.Snippet.ChannelTitle),
+			ChannelID:     item.Snippet.ChannelID,
+			CategoryID:    item.Snippet.CategoryID,
+			Duration:      ParseDuration(item.ContentDetails.Duration),
+			MadeForKids:   item.Status.MadeForKids,
+			AgeRestricted: item.ContentDetails.ContentRating.YTRating == "ytAgeRestricted",
+		}
+		v.Published, _ = time.Parse(time.RFC3339, item.Snippet.PublishedAt)
+		// maxres and medium are 16:9; high, standard and default are 4:3 with
+		// letterbox bars, so they are used only when nothing wider exists.
+		v.Thumbnail = pickThumb(item.Snippet.Thumbnails, "maxres", "medium", "standard", "high", "default")
+		videos = append(videos, v)
+	}
+	return videos, nil
+}
+
+type channelsResponse struct {
+	Items []struct {
+		ID      string `json:"id"`
+		Snippet struct {
+			Title       string              `json:"title"`
+			Description string              `json:"description"`
+			PublishedAt string              `json:"publishedAt"`
+			Thumbnails  map[string]apiThumb `json:"thumbnails"`
+		} `json:"snippet"`
+		BrandingSettings struct {
+			Image struct {
+				BannerExternalURL string `json:"bannerExternalUrl"`
+			} `json:"image"`
+		} `json:"brandingSettings"`
+		ContentDetails struct {
+			RelatedPlaylists struct {
+				Uploads string `json:"uploads"`
+			} `json:"relatedPlaylists"`
+		} `json:"contentDetails"`
+		Status struct {
+			MadeForKids bool `json:"madeForKids"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+// Channel looks a channel up by its "UC…" ID.
+func (c *Client) Channel(ctx context.Context, id string) (Channel, error) {
+	return c.channel(ctx, url.Values{"id": {id}})
+}
+
+// ChannelByHandle looks a channel up by its handle, with or without the "@".
+func (c *Client) ChannelByHandle(ctx context.Context, handle string) (Channel, error) {
+	return c.channel(ctx, url.Values{"forHandle": {"@" + strings.TrimPrefix(handle, "@")}})
+}
+
+func (c *Client) channel(ctx context.Context, q url.Values) (Channel, error) {
+	if c.APIKey == "" {
+		return Channel{}, ErrKeyRequired
+	}
+	q.Set("part", "snippet,brandingSettings,contentDetails,status")
+	var body channelsResponse
+	if err := c.api(ctx, "channels", q, &body); err != nil {
+		return Channel{}, err
+	}
+	if len(body.Items) == 0 {
+		return Channel{}, ErrNotFound
+	}
+	item := body.Items[0]
+	ch := Channel{
+		ID:          item.ID,
+		Title:       strings.TrimSpace(item.Snippet.Title),
+		Description: strings.TrimSpace(item.Snippet.Description),
+		MadeForKids: item.Status.MadeForKids,
+		Avatar:      pickThumb(item.Snippet.Thumbnails, "high", "medium", "default"),
+		Banner:      strings.TrimSpace(item.BrandingSettings.Image.BannerExternalURL),
+		Uploads:     item.ContentDetails.RelatedPlaylists.Uploads,
+	}
+	ch.Published, _ = time.Parse(time.RFC3339, item.Snippet.PublishedAt)
+	return ch, nil
+}
+
+type playlistResponse struct {
+	NextPageToken string `json:"nextPageToken"`
+	Items         []struct {
+		ContentDetails struct {
+			VideoID string `json:"videoId"`
 		} `json:"contentDetails"`
 	} `json:"items"`
 }
 
-func (c *Client) fromAPI(ctx context.Context, id string) (Video, error) {
-	q := url.Values{"part": {"snippet,contentDetails"}, "id": {id}, "key": {c.APIKey}}
-	var body apiResponse
-	status, err := c.getJSON(ctx, c.APIURL+"?"+q.Encode(), &body)
-	switch {
-	case status == http.StatusBadRequest || status == http.StatusForbidden:
-		return Video{}, ErrUnauthorized
-	case err != nil:
-		return Video{}, err
-	case len(body.Items) == 0:
-		return Video{}, ErrNotFound
+// PlaylistPage returns one page of a playlist's video IDs and the token for
+// the next page, which is empty after the last.
+func (c *Client) PlaylistPage(ctx context.Context, playlistID, pageToken string) ([]string, string, error) {
+	if c.APIKey == "" {
+		return nil, "", ErrKeyRequired
 	}
-	item := body.Items[0]
-	v := Video{
-		ID:          item.ID,
-		Title:       strings.TrimSpace(item.Snippet.Title),
-		Description: strings.TrimSpace(item.Snippet.Description),
-		Channel:     strings.TrimSpace(item.Snippet.ChannelTitle),
-		CategoryID:  item.Snippet.CategoryID,
-		Duration:    ParseDuration(item.ContentDetails.Duration),
+	q := url.Values{"part": {"contentDetails"}, "playlistId": {playlistID}, "maxResults": {fmt.Sprint(MaxBatch)}}
+	if pageToken != "" {
+		q.Set("pageToken", pageToken)
 	}
-	v.Published, _ = time.Parse(time.RFC3339, item.Snippet.PublishedAt)
-	// maxres and medium are 16:9; high, standard and default are 4:3 with
-	// letterbox bars, so they are used only when nothing wider exists.
-	for _, size := range []string{"maxres", "medium", "standard", "high", "default"} {
-		if t, ok := item.Snippet.Thumbnails[size]; ok && t.URL != "" {
-			v.Thumbnail = Thumbnail(t)
-			break
+	var body playlistResponse
+	if err := c.api(ctx, "playlistItems", q, &body); err != nil {
+		return nil, "", err
+	}
+	ids := make([]string, 0, len(body.Items))
+	for _, item := range body.Items {
+		if item.ContentDetails.VideoID != "" {
+			ids = append(ids, item.ContentDetails.VideoID)
 		}
 	}
-	return v, nil
+	return ids, body.NextPageToken, nil
+}
+
+func pickThumb(thumbs map[string]apiThumb, sizes ...string) Thumbnail {
+	for _, size := range sizes {
+		if t, ok := thumbs[size]; ok && t.URL != "" {
+			return Thumbnail(t)
+		}
+	}
+	return Thumbnail{}
+}
+
+// api calls one Data API resource.
+func (c *Client) api(ctx context.Context, resource string, q url.Values, out any) error {
+	q.Set("key", c.APIKey)
+	status, err := c.getJSON(ctx, c.APIURL+resource+"?"+q.Encode(), out)
+	switch {
+	case status == http.StatusBadRequest || status == http.StatusForbidden:
+		return ErrUnauthorized
+	case status == http.StatusNotFound:
+		return ErrNotFound
+	}
+	return err
 }
 
 type oembedResponse struct {
@@ -194,7 +357,7 @@ func (c *Client) getJSON(ctx context.Context, address string, out any) (int, err
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 		return resp.StatusCode, fmt.Errorf("youtube: HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out); err != nil {
 		return resp.StatusCode, fmt.Errorf("youtube: decoding answer: %w", err)
 	}
 	return resp.StatusCode, nil

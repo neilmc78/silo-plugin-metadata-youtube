@@ -1,37 +1,71 @@
 # Silo YouTube Metadata
 
-A [Silo](https://github.com/Silo-Server/silo-server) metadata plugin for downloaded YouTube videos. It matches each video by the YouTube video ID in its file name and supplies the title, channel, description, upload date, category, length and thumbnail.
+A [Silo](https://github.com/Silo-Server/silo-server) metadata plugin for downloaded YouTube videos. Single videos show as films, whole channels as TV shows, and every title gets a content rating that works with Silo's profile age limits.
 
-## Naming your files
+## Single videos (movie library)
 
-Silo hands a metadata source the title it parsed from the file name, never the path, and it strips tags from folder names first. So the video ID has to be in the **file name**. Any of these work:
+Silo hands a metadata source the title it parsed from the file name, never the path, and it strips tags from movie folder names first. So the video ID has to be in the **file name**:
 
 | File name | Notes |
 |---|---|
-| `Never Gonna Give You Up [dQw4w9WgXcQ].mp4` | yt-dlp's default name (`%(title)s [%(id)s].%(ext)s`), so most downloads already match |
+| `Never Gonna Give You Up [dQw4w9WgXcQ].mp4` | yt-dlp's default name (`%(title)s [%(id)s].%(ext)s`) |
 | `Never Gonna Give You Up {yt-dQw4w9WgXcQ}.mp4` | Also `{youtube-…}`, `[yt-…]` or `(yt=…)` |
 
-A video in its own folder works too, as long as the file inside carries the ID. A `{yt-…}` tag on the folder alone is not enough.
+Open **Match** on the video and pick the YouTube result. Silo only matches automatically when the title closely resembles the file's, which a YouTube result rarely does. You can also search for a watch link or a bare 11-character ID.
 
-For a video that did not match, open **Match** and search for its watch link (`https://www.youtube.com/watch?v=…` or `https://youtu.be/…`) or its bare 11-character ID.
+## Channels (TV library)
 
-## With or without an API key
+Each channel is a show, each year of uploads a season, and each upload an episode. Name each channel folder with its channel ID or handle, and start each file name with its upload date:
 
-| | No key | YouTube Data API key |
-|---|---|---|
-| Title, channel, thumbnail | Yes | Yes |
-| Description, upload date and year, category, length | No | Yes |
-| Cost | None | 1 unit of the free 10,000-a-day quota per video per day |
+```
+Rick Astley [UCuAXFkgsw1L7xaCfnd5JJOw]/2009-10-25 - Never Gonna Give You Up [dQw4w9WgXcQ].mp4
+Rick Astley [@RickAstleyYT]/2009-10-25 - Never Gonna Give You Up [dQw4w9WgXcQ].mp4
+```
 
-Without a key the plugin uses YouTube's oEmbed lookup, which needs no account. A title with no video ID never calls YouTube, in either mode. Answers are kept for 24 hours, and with a key the plugin stops at its **Daily request limit** (9,000 by default) until midnight UTC.
+yt-dlp writes this layout with:
 
-The thumbnail is used as both poster and backdrop. It is 16:9, so poster cards crop its sides.
+```
+-o "%(channel)s [%(channel_id)s]/%(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s"
+```
+
+- **Channel ID.** yt-dlp fills it in. By hand: on the channel's page, **More about this channel → Share channel → Copy channel ID**, or use the `@handle` shown under the channel name.
+- **Season folders** are optional. Silo finds each episode by its upload date across the whole show. A `Season 2009` folder works too.
+- **Two uploads on one day** are told apart by the title after the date, which yt-dlp writes exactly as YouTube shows it.
+- **Matching.** Match each channel folder once, by hand, in the Match dialog. Its episodes then link by date on their own.
+- **Episode numbers** are the upload's month and day plus its place among that day's uploads: the first upload on 25 October is episode 102501. They stay the same when YouTube removes another video.
+
+Channels need an API key. Listing a channel costs about one request per 25 uploads (a 2,000-video channel costs about 80), and the list is kept for 24 hours.
+
+## Age limits
+
+Every video and channel gets a content rating that Silo's profile age limits read:
+
+| Video or channel | Rating |
+|---|---|
+| Age-restricted on YouTube | `18` |
+| Made for kids, or on your **Kids' channels** list | `TV-Y` (all ages) |
+| Anything else | Your **Default rating** |
+
+The default rating is unrated unless you choose one, and Silo hides unrated titles from age-limited profiles unless its unrated setting allows them. So out of the box, kids' profiles see only made-for-kids videos and your listed channels.
+
+A channel is rated as a whole, and its episodes take the channel's rating, as Silo rates episodes by their show. The made-for-kids flag is the uploader's own declaration.
+
+The ratings, the kids' channel list and channels all need an API key. Without one, single videos get their title, channel and thumbnail and are unrated.
+
+## API key
+
+The free YouTube Data API key allows 10,000 requests a day. The plugin stops at its **Daily request limit** (9,000 by default) until midnight UTC, and a title with no video or channel ID never calls YouTube.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/library/youtube.googleapis.com), create a project and enable the YouTube Data API v3.
+2. Under **Credentials**, create an API key. Under **API restrictions**, choose **Restrict key** and tick only YouTube Data API v3. For **Application restrictions**, choose **IP addresses** with your server's public IP if it never changes, otherwise **None**. **Websites** does not work: the plugin calls YouTube from the server, not a web page.
+3. Paste the key under **YouTube** in the plugin settings, save, and run **Check Connection**.
 
 ## Setup
 
 1. Install the plugin in Silo (**Admin → Plugins → Upload**) with the `plugin-linux-amd64` binary from a release.
-2. Put the videos in their own movie library, and in that library's metadata settings put **YouTube** first. Elsewhere it sits below TMDB by default and costs nothing on titles without a video ID.
-3. Optional: in [Google Cloud Console](https://console.cloud.google.com/apis/library/youtube.googleapis.com), enable the YouTube Data API v3, create an API key, paste it under **YouTube**, save, and run **Check Connection**.
+2. Add the API key as above.
+3. Put single videos in a movie library and channels in a TV library, each with **YouTube** first in its metadata sources. Elsewhere the plugin sits below TMDB and costs nothing on titles without a YouTube ID.
+4. Choose a **Default rating**, and list channels that are safe for kids under **Kids' channels**, one per line.
 
 ## Build
 
@@ -41,4 +75,4 @@ make build-all  # dist/plugin-linux-{amd64,arm64}
 make test
 ```
 
-Pushing a `v*` tag, or running the Release workflow by hand, builds the binaries and attaches them to a GitHub release.
+Pushing a `v*` tag, or running the Release workflow by hand, builds the binaries and attaches them to a GitHub release. A hand-run release takes the version to release, or bumps the latest tag's patch when left empty.

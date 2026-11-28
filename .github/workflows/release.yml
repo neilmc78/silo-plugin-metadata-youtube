@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, such as 1.1.0. Empty bumps the patch of the latest tag.
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -22,14 +27,18 @@ jobs:
 
       - name: Determine version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="${GITHUB_REF_NAME}"
             version="${tag#v}"
           else
-            # Auto-increment patch from latest tag.
+            # The version asked for, or the latest tag's patch plus one.
             latest=$(git tag -l 'v*' --sort=-v:refname | head -n1)
-            if [ -z "$latest" ]; then
+            if [ -n "$INPUT_VERSION" ]; then
+              version="${INPUT_VERSION#v}"
+            elif [ -z "$latest" ]; then
               version="1.0.0"
             else
               base="${latest#v}"

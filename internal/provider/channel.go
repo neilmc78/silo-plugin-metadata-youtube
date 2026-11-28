@@ -1,0 +1,424 @@
+package provider
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
+	"google.golang.org/protobuf/types/known/structpb"
+
+	"github.com/neilmc78/silo-plugin-metadata-youtube/internal/youtube"
+)
+
+// maxChannelVideos bounds how many uploads of one channel become episodes:
+// 10,000 uploads cost about 400 requests.
+const maxChannelVideos = 10000
+
+// Ratings the plugin gives. Silo reads both: TV-Y is all ages, 18 is adults.
+const (
+	ratingKids  = "TV-Y"
+	ratingAdult = "18"
+)
+
+var (
+	channelIDPattern = regexp.MustCompile(`^UC[A-Za-z0-9_-]{22}$`)
+	handlePattern    = regexp.MustCompile(`^@[A-Za-z0-9._-]{3,30}$`)
+	channelRefRes    = []*regexp.Regexp{
+		regexp.MustCompile(`youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`),
+		regexp.MustCompile(`youtube\.com/(@[A-Za-z0-9._-]{3,30})`),
+		regexp.MustCompile(`[\[{(]\s*(?:(?i:yt|youtube)[-=])?(UC[A-Za-z0-9_-]{22})\s*[\]})]`),
+		regexp.MustCompile(`[\[{(]\s*(?:(?i:yt|youtube)[-=])?(@[A-Za-z0-9._-]{3,30})\s*[\]})]`),
+	}
+)
+
+// ChannelRef finds a channel ID ("UC…") or handle ("@name") in a folder
+// title, a channel link, or on its own, or returns "".
+func ChannelRef(s string) string {
+	s = strings.TrimSpace(s)
+	if channelIDPattern.MatchString(s) || handlePattern.MatchString(s) {
+		return s
+	}
+	for _, re := range channelRefRes {
+		if m := re.FindStringSubmatch(s); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// channelLibrary is a channel and its uploads, oldest first.
+type channelLibrary struct {
+	channel youtube.Channel
+	videos  []youtube.Video
+	// episode numbers by video ID.
+	episodes map[string]int32
+	at       time.Time
+}
+
+// resolveChannelID turns a channel reference into a channel ID. A handle
+// costs one request the first time.
+func (p *Provider) resolveChannelID(ctx context.Context, ref string) (string, error) {
+	if channelIDPattern.MatchString(ref) {
+		return ref, nil
+	}
+	if !handlePattern.MatchString(ref) {
+		return "", youtube.ErrNotFound
+	}
+	key := strings.ToLower(ref)
+	p.mu.Lock()
+	id, ok := p.handles[key]
+	p.mu.Unlock()
+	if ok {
+		if id == "" {
+			return "", youtube.ErrNotFound
+		}
+		return id, nil
+	}
+	c, err := p.client()
+	if err != nil {
+		return "", err
+	}
+	ch, err := c.ChannelByHandle(ctx, ref)
+	if err != nil && !errors.Is(err, youtube.ErrNotFound) {
+		return "", err
+	}
+	p.mu.Lock()
+	p.handles[key] = ch.ID
+	p.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	return ch.ID, nil
+}
+
+// library loads a channel and its uploads through the cache.
+func (p *Provider) library(ctx context.Context, channelID string) (*channelLibrary, error) {
+	p.buildMu.Lock()
+	defer p.buildMu.Unlock()
+	p.mu.Lock()
+	lib, ok := p.channels[channelID]
+	p.mu.Unlock()
+	if ok && p.now().Sub(lib.at) < cacheTTL {
+		return lib, nil
+	}
+
+	c, err := p.client()
+	if err != nil {
+		return nil, err
+	}
+	ch, err := c.Channel(ctx, channelID)
+	if err != nil {
+		return nil, err
+	}
+
+	var ids []string
+	page := ""
+	for len(ids) < maxChannelVideos {
+		if c, err = p.client(); err != nil {
+			return nil, err
+		}
+		batch, next, err := c.PlaylistPage(ctx, ch.Uploads, page)
+		if errors.Is(err, youtube.ErrNotFound) {
+			break // a channel with no uploads has no uploads playlist
+		}
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, batch...)
+		if next == "" {
+			break
+		}
+		page = next
+	}
+	if len(ids) > maxChannelVideos {
+		ids = ids[:maxChannelVideos]
+	}
+	if len(ids) == maxChannelVideos {
+		p.logger.Warn("youtube channel has more uploads than the plugin lists; the oldest are left out",
+			"channel", channelID, "limit", maxChannelVideos)
+	}
+
+	videos := make([]youtube.Video, 0, len(ids))
+	for start := 0; start < len(ids); start += youtube.MaxBatch {
+		end := min(start+youtube.MaxBatch, len(ids))
+		if c, err = p.client(); err != nil {
+			return nil, err
+		}
+		batch, err := c.Videos(ctx, ids[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range batch {
+			if v.Published.IsZero() {
+				continue
+			}
+			videos = append(videos, v)
+			p.remember(v, v.ID, false)
+		}
+	}
+	sort.SliceStable(videos, func(i, j int) bool { return videos[i].Published.Before(videos[j].Published) })
+
+	lib = &channelLibrary{channel: ch, videos: videos, episodes: episodeNumbers(videos), at: p.now()}
+	p.mu.Lock()
+	p.channels[channelID] = lib
+	p.mu.Unlock()
+	return lib, nil
+}
+
+// episodeNumbers numbers each upload by its UTC upload date: month and day,
+// then its place among that day's uploads, so 25 October's first upload is
+// episode 102501. Numbers stay put when YouTube removes another video, which
+// sequential numbering would not. videos must be oldest first.
+func episodeNumbers(videos []youtube.Video) map[string]int32 {
+	out := make(map[string]int32, len(videos))
+	perDay := map[string]int32{}
+	for _, v := range videos {
+		day := v.Published.UTC()
+		key := day.Format(time.DateOnly)
+		perDay[key]++
+		out[v.ID] = int32(int(day.Month())*10000+day.Day()*100) + perDay[key]
+	}
+	return out
+}
+
+// requestedChannelID is the channel ID of a request about a channel.
+func requestedChannelID(providerID string, ids *structpb.Struct) string {
+	if providerID == "" {
+		providerID = stringMap(ids)[CapabilityID]
+	}
+	if !channelIDPattern.MatchString(providerID) {
+		return ""
+	}
+	return providerID
+}
+
+func (p *Provider) searchChannel(ctx context.Context, req *pluginv1.SearchMetadataRequest) (*pluginv1.SearchMetadataResponse, error) {
+	resp := &pluginv1.SearchMetadataResponse{}
+	ref := requestedChannelID("", req.GetProviderIds())
+	if ref == "" {
+		ref = ChannelRef(req.GetQuery())
+	}
+	if ref == "" || p.config().APIKey == "" {
+		if err := p.checkKey(ctx); err != nil && !errors.Is(err, errBudgetSpent) {
+			return nil, err
+		}
+		return resp, nil
+	}
+	id, err := p.resolveChannelID(ctx, ref)
+	if err == nil {
+		var c *youtube.Client
+		if c, err = p.client(); err == nil {
+			var ch youtube.Channel
+			if ch, err = c.Channel(ctx, id); err == nil {
+				ids, err := providerIDs(ch.ID)
+				if err != nil {
+					return nil, err
+				}
+				resp.Results = append(resp.Results, &pluginv1.ProviderSearchResult{
+					ProviderId:  ch.ID,
+					ItemType:    itemTypeSeries,
+					Title:       ch.Title,
+					Year:        int32(yearOf(ch.Published)),
+					Overview:    ch.Description,
+					ProviderIds: ids,
+					ImageUrl:    imagePath(ch.Avatar.URL),
+				})
+				return resp, nil
+			}
+		}
+	}
+	if errors.Is(err, youtube.ErrNotFound) || errors.Is(err, errBudgetSpent) {
+		return resp, nil
+	}
+	return nil, err
+}
+
+func (p *Provider) channelMetadata(ctx context.Context, req *pluginv1.GetMetadataRequest) (*pluginv1.GetMetadataResponse, error) {
+	id := requestedChannelID(req.GetProviderId(), req.GetProviderIds())
+	if id == "" || p.config().APIKey == "" {
+		return &pluginv1.GetMetadataResponse{}, nil
+	}
+	lib, err := p.library(ctx, id)
+	if errors.Is(err, youtube.ErrNotFound) {
+		return &pluginv1.GetMetadataResponse{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ids, err := providerIDs(id)
+	if err != nil {
+		return nil, err
+	}
+	ch := lib.channel
+	item := &pluginv1.MetadataItem{
+		ProviderId:    id,
+		ItemType:      itemTypeSeries,
+		Title:         ch.Title,
+		Year:          int32(yearOf(ch.Published)),
+		Overview:      ch.Description,
+		ProviderIds:   ids,
+		PosterPath:    imagePath(ch.Avatar.URL),
+		BackdropPath:  imagePath(ch.Banner),
+		Networks:      []string{"YouTube"},
+		SeasonCount:   int32(len(seasonYears(lib.videos))),
+		ContentRating: p.channelRating(ctx, ch),
+	}
+	if n := len(lib.videos); n > 0 {
+		item.Year = int32(yearOf(lib.videos[0].Published))
+		item.FirstAirDate = dateOf(lib.videos[0].Published)
+		item.LastAirDate = dateOf(lib.videos[n-1].Published)
+	}
+	return &pluginv1.GetMetadataResponse{Item: item}, nil
+}
+
+// seasonYears are the years a channel uploaded in, oldest first.
+func seasonYears(videos []youtube.Video) []int {
+	var years []int
+	for _, v := range videos {
+		if y := yearOf(v.Published); len(years) == 0 || years[len(years)-1] != y {
+			years = append(years, y)
+		}
+	}
+	return years
+}
+
+// GetSeasons lists one season per year the channel uploaded in, numbered by
+// the year.
+func (p *Provider) GetSeasons(ctx context.Context, req *pluginv1.GetSeasonsRequest) (*pluginv1.GetSeasonsResponse, error) {
+	resp := &pluginv1.GetSeasonsResponse{}
+	id := requestedChannelID(req.GetSeriesProviderId(), req.GetProviderIds())
+	if id == "" || p.config().APIKey == "" {
+		return resp, nil
+	}
+	lib, err := p.library(ctx, id)
+	if errors.Is(err, youtube.ErrNotFound) {
+		return resp, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	first := map[int]string{}
+	for _, v := range lib.videos {
+		if y := yearOf(v.Published); first[y] == "" {
+			first[y] = dateOf(v.Published)
+		}
+	}
+	for _, y := range seasonYears(lib.videos) {
+		resp.Seasons = append(resp.Seasons, &pluginv1.SeasonRecord{
+			SeasonNumber: int32(y),
+			Title:        strconv.Itoa(y),
+			AirDate:      first[y],
+		})
+	}
+	return resp, nil
+}
+
+// GetEpisodes lists a season's uploads, oldest first.
+func (p *Provider) GetEpisodes(ctx context.Context, req *pluginv1.GetEpisodesRequest) (*pluginv1.GetEpisodesResponse, error) {
+	resp := &pluginv1.GetEpisodesResponse{}
+	id := requestedChannelID(req.GetSeriesProviderId(), req.GetProviderIds())
+	if id == "" || p.config().APIKey == "" {
+		return resp, nil
+	}
+	lib, err := p.library(ctx, id)
+	if errors.Is(err, youtube.ErrNotFound) {
+		return resp, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range lib.videos {
+		if int32(yearOf(v.Published)) != req.GetSeasonNumber() {
+			continue
+		}
+		ids, err := providerIDs(v.ID)
+		if err != nil {
+			return nil, err
+		}
+		resp.Episodes = append(resp.Episodes, &pluginv1.EpisodeRecord{
+			SeasonNumber:  req.GetSeasonNumber(),
+			EpisodeNumber: lib.episodes[v.ID],
+			Title:         v.Title,
+			Overview:      v.Description,
+			AirDate:       dateOf(v.Published),
+			Runtime:       runtimeMinutes(v.Duration),
+			StillPath:     imagePath(v.Thumbnail.URL),
+			ProviderId:    v.ID,
+			ProviderIds:   ids,
+		})
+	}
+	return resp, nil
+}
+
+func (p *Provider) channelImages(ctx context.Context, req *pluginv1.GetImagesRequest) (*pluginv1.GetImagesResponse, error) {
+	resp := &pluginv1.GetImagesResponse{}
+	id := requestedChannelID(req.GetProviderId(), req.GetProviderIds())
+	if id == "" || p.config().APIKey == "" {
+		return resp, nil
+	}
+	lib, err := p.library(ctx, id)
+	if errors.Is(err, youtube.ErrNotFound) {
+		return resp, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ch := lib.channel
+	if path := imagePath(ch.Avatar.URL); path != "" {
+		resp.Images = append(resp.Images, &pluginv1.ImageRecord{
+			Kind: "poster", Url: path, Width: int32(ch.Avatar.Width), Height: int32(ch.Avatar.Height),
+		})
+	}
+	if path := imagePath(ch.Banner); path != "" {
+		resp.Images = append(resp.Images, &pluginv1.ImageRecord{Kind: "backdrop", Url: path})
+	}
+	return resp, nil
+}
+
+// isKidsChannel reports whether channelID is on the kids' channel list. A
+// handle that cannot be resolved right now counts as not on it.
+func (p *Provider) isKidsChannel(ctx context.Context, channelID string) bool {
+	if channelID == "" {
+		return false
+	}
+	for _, ref := range p.config().KidsChannels {
+		id, err := p.resolveChannelID(ctx, ref)
+		if err != nil {
+			if !errors.Is(err, youtube.ErrNotFound) {
+				p.logger.Warn("youtube kids' channel could not be resolved", "channel", ref, "error", err)
+			}
+			continue
+		}
+		if id == channelID {
+			return true
+		}
+	}
+	return false
+}
+
+// videoRating rates a single video: age-restricted videos are for adults
+// whatever else is set, made-for-kids videos and videos from the kids'
+// channel list are for everyone, and the rest get the default rating.
+func (p *Provider) videoRating(ctx context.Context, v youtube.Video) (string, error) {
+	switch {
+	case v.AgeRestricted:
+		return ratingAdult, nil
+	case v.MadeForKids || p.isKidsChannel(ctx, v.ChannelID):
+		return ratingKids, nil
+	}
+	return p.config().DefaultRating, nil
+}
+
+// channelRating rates a channel shown as a series. Silo rates episodes by
+// their series, so this covers every upload.
+func (p *Provider) channelRating(ctx context.Context, ch youtube.Channel) string {
+	if ch.MadeForKids || p.isKidsChannel(ctx, ch.ID) {
+		return ratingKids
+	}
+	return p.config().DefaultRating
+}

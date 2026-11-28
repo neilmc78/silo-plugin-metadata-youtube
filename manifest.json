@@ -1,14 +1,14 @@
 {
   "plugin_id": "neilmc78.metadata.youtube",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "category": "Metadata",
   "presentation": {
     "display_name": "YouTube Metadata",
-    "summary": "Matches downloaded YouTube videos by their video ID and adds the title, channel, description and thumbnail.",
-    "description_markdown": "Matches videos downloaded from YouTube by the video ID in their file name. yt-dlp's default name already carries it: `Title [dQw4w9WgXcQ].mp4`. A `{yt-dQw4w9WgXcQ}` tag in the file name, or a watch link or video ID entered in the Match dialog, works too. Silo strips tags from folder names before a source sees them, so the ID must be in the file name.\n\nWithout an API key the plugin uses YouTube's keyless oEmbed lookup, which gives the title, channel and thumbnail. With a free YouTube Data API key it also adds the description, upload date, category and length. A title with no video ID never calls YouTube.",
-    "setup_markdown": "1. Put the videos in their own movie library, named as yt-dlp names them by default (`%(title)s [%(id)s].%(ext)s`).\n2. In that library's metadata settings, put **YouTube** first.\n3. Optional: for descriptions, upload dates and lengths, create a YouTube Data API v3 key in Google Cloud Console, paste it under **YouTube**, save, and run **Check Connection**.",
+    "summary": "Matches downloaded YouTube videos as films and whole channels as TV shows, with ratings that work with Silo's age limits.",
+    "description_markdown": "**Single videos** go in a movie library. The plugin finds each video by the ID in its file name: yt-dlp's default `Title [dQw4w9WgXcQ].mp4`, a `{yt-dQw4w9WgXcQ}` tag, or a watch link or ID entered in the Match dialog.\n\n**Whole channels** go in a TV library, one folder per channel named with the channel ID or handle, such as `Rick Astley [UCuAXFkgsw1L7xaCfnd5JJOw]` or `Rick Astley [@RickAstleyYT]`. Each year of uploads is a season, and files named `2009-10-25 - Title [ID].mp4` match their episode by upload date. Channels need an API key.\n\n**Age limits**: age-restricted videos are rated 18, videos and channels made for kids or on your kids' channel list are rated TV-Y, and everything else gets the default rating you choose. Silo hides unrated titles from age-limited profiles unless its unrated setting allows them.\n\nWithout an API key the plugin uses YouTube's keyless oEmbed lookup for single videos, which gives the title, channel and thumbnail. A title with no video or channel ID never calls YouTube.",
+    "setup_markdown": "1. Create a YouTube Data API v3 key in Google Cloud Console (free), restricted to the YouTube Data API v3. Paste it under **YouTube**, save, and run **Check Connection**. Single videos also work without one.\n2. Single videos: a movie library with **YouTube** first in its metadata sources, files named `%(title)s [%(id)s].%(ext)s`.\n3. Channels: a TV library with **YouTube** first, files named `%(channel)s [%(channel_id)s]/%(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s`. Match each channel folder once by hand.\n4. Choose a **Default rating**, and list channels that are safe for kids under **Kids' channels**.",
     "homepage_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube",
     "source_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube",
     "support_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube/issues",
@@ -32,10 +32,13 @@
       "type": "metadata_provider.v1",
       "id": "youtube",
       "display_name": "YouTube",
-      "description": "Downloaded YouTube videos, matched by video ID.",
+      "description": "Downloaded YouTube videos and channels.",
       "metadata": {
         "default_priority": {
-          "movie": 95
+          "movie": 95,
+          "series": 95,
+          "season": 95,
+          "episode": 95
         }
       }
     }
@@ -44,8 +47,8 @@
     {
       "key": "youtube",
       "title": "YouTube",
-      "description": "An optional YouTube Data API key, for descriptions, upload dates and lengths.",
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\",\"writeOnly\":true},\"daily_limit\":{\"type\":\"number\",\"minimum\":1,\"maximum\":1000000}},\"additionalProperties\":false}",
+      "description": "An optional YouTube Data API key, and how videos are rated for age limits.",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\",\"writeOnly\":true},\"daily_limit\":{\"type\":\"number\",\"minimum\":1,\"maximum\":1000000},\"default_rating\":{\"type\":\"string\"},\"kids_channels\":{\"type\":\"string\"}},\"additionalProperties\":false}",
       "required": false,
       "admin_form": {
         "submit_label": "Save YouTube settings",
@@ -53,10 +56,57 @@
           {
             "key": "api_key",
             "label": "API key",
-            "description": "A YouTube Data API v3 key from Google Cloud Console. Leave empty to use the keyless lookup (title, channel and thumbnail only). Stored encrypted.",
+            "description": "A YouTube Data API v3 key from Google Cloud Console. Channels need one. Without it, single videos get only their title, channel and thumbnail. Stored encrypted.",
             "control": "ADMIN_FORM_CONTROL_PASSWORD",
             "secret": true,
             "required": false
+          },
+          {
+            "key": "default_rating",
+            "label": "Default rating",
+            "description": "The rating of videos and channels that are neither made for kids, on the kids' channel list, nor age-restricted. Silo's profile age limits use it.",
+            "control": "ADMIN_FORM_CONTROL_SELECT",
+            "default_value": "",
+            "options": [
+              {
+                "value": "",
+                "label": "Unrated",
+                "description": "Hidden from age-limited profiles unless Silo allows unrated titles"
+              },
+              {
+                "value": "TV-Y",
+                "label": "TV-Y",
+                "description": "All ages"
+              },
+              {
+                "value": "TV-Y7",
+                "label": "TV-Y7",
+                "description": "7 and over"
+              },
+              {
+                "value": "TV-PG",
+                "label": "TV-PG",
+                "description": "8 and over"
+              },
+              {
+                "value": "TV-14",
+                "label": "TV-14",
+                "description": "14 and over"
+              },
+              {
+                "value": "TV-MA",
+                "label": "TV-MA",
+                "description": "17 and over"
+              }
+            ]
+          },
+          {
+            "key": "kids_channels",
+            "label": "Kids' channels",
+            "description": "Channels whose videos are rated TV-Y (all ages) even when YouTube does not mark them made for kids. One per line: a channel ID (UC…), a handle (@name) or a channel link. Needs an API key.",
+            "control": "ADMIN_FORM_CONTROL_TEXTAREA",
+            "rows": 5,
+            "default_value": ""
           },
           {
             "key": "daily_limit",
