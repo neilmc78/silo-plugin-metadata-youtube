@@ -11,11 +11,12 @@ YouTube/
   @ChannelHandle/
     Season 1/
       2009-10-25 - Exact YouTube Title [videoID].mp4
-  Single Video Title [videoID].mp4
+  Single Video Title [videoID]/
+    Single Video Title [videoID].mp4
 ```
 
 - **Channels.** Each channel folder needs a `Season 1` folder, so Silo treats it as a show. The date is the YouTube upload date. The title must match YouTube's exactly when the channel uploaded several videos on the same day. Match each channel once by hand.
-- **Single videos.** Loose files at the top level are treated as films.
+- **Single videos.** Give each one its own folder. A loose file at the top level is treated as a film too, but a library that was ever a TV Shows library can group loose files together as versions of one item. The ID must be in the file name; Silo strips tags from movie folder names.
 - **yt-dlp** writes the channel layout for you:
 
   ```
