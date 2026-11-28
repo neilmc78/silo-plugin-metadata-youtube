@@ -2,6 +2,28 @@
 
 A [Silo](https://github.com/Silo-Server/silo-server) metadata plugin for downloaded YouTube videos. Single videos show as films, whole channels as TV shows, and every title gets a content rating that works with Silo's profile age limits.
 
+## Folder layout
+
+One **Mixed** library holds both channels and single videos. Put **YouTube** first in every metadata list in its settings: Movie, Series, Season and Episode.
+
+```
+YouTube/
+  @ChannelHandle/
+    Season 1/
+      2009-10-25 - Exact YouTube Title [videoID].mp4
+  Single Video Title [videoID].mp4
+```
+
+- **Channels.** Each channel folder needs a `Season 1` folder, so Silo treats it as a show. The date is the YouTube upload date. The title must match YouTube's exactly when the channel uploaded several videos on the same day. Match each channel once by hand.
+- **Single videos.** Loose files at the top level are treated as films.
+- **yt-dlp** writes the channel layout for you:
+
+  ```
+  -o "%(uploader_id)s/Season 1/%(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s"
+  ```
+
+Separate TV Shows and Movies libraries work too; in a TV Shows library the `Season 1` folder is optional. The sections below have the details.
+
 ## Single videos (movie library)
 
 Silo hands a metadata source the title it parsed from the file name, never the path, and it strips tags from movie folder names first. So the video ID has to be in the **file name**:
