@@ -28,27 +28,68 @@ const (
 var (
 	channelIDPattern = regexp.MustCompile(`^UC[A-Za-z0-9_-]{22}$`)
 	handlePattern    = regexp.MustCompile(`^@[A-Za-z0-9._-]{3,30}$`)
-	channelRefRes    = []*regexp.Regexp{
+	// Silo turns underscores and dots in folder names into spaces before a
+	// source sees them, so these accept spaces where '_' (or, in a handle,
+	// '.') stood.
+	looseChannelID = regexp.MustCompile(`^UC[A-Za-z0-9_ -]{22}$`)
+	looseHandle    = regexp.MustCompile(`^@[A-Za-z0-9._ -]{3,30}$`)
+	channelRefRes  = []*regexp.Regexp{
 		regexp.MustCompile(`youtube\.com/channel/(UC[A-Za-z0-9_-]{22})`),
 		regexp.MustCompile(`youtube\.com/(@[A-Za-z0-9._-]{3,30})`),
-		regexp.MustCompile(`[\[{(]\s*(?:(?i:yt|youtube)[-=])?(UC[A-Za-z0-9_-]{22})\s*[\]})]`),
-		regexp.MustCompile(`[\[{(]\s*(?:(?i:yt|youtube)[-=])?(@[A-Za-z0-9._-]{3,30})\s*[\]})]`),
+		regexp.MustCompile(`[\[{(]\s*(?:(?i:yt|youtube)[-=])?(UC[A-Za-z0-9_ -]{22})\s*[\]})]`),
+		regexp.MustCompile(`[\[{(]\s*(?:(?i:yt|youtube)[-=])?(@[A-Za-z0-9._ -]{3,30}?)\s*[\]})]`),
 	}
 )
 
+// maxHandleSpaces bounds the spaces a handle may carry: each one is '_' or
+// '.', and every combination costs a lookup.
+const maxHandleSpaces = 3
+
 // ChannelRef finds a channel ID ("UC…") or handle ("@name") in a folder
-// title, a channel link, or on its own, or returns "".
+// title, a channel link, or on its own, or returns "". A channel ID comes back
+// with spaces turned back into underscores. A handle keeps its spaces, which
+// resolveChannelID tries as '_' and '.'.
 func ChannelRef(s string) string {
 	s = strings.TrimSpace(s)
-	if channelIDPattern.MatchString(s) || handlePattern.MatchString(s) {
-		return s
-	}
-	for _, re := range channelRefRes {
-		if m := re.FindStringSubmatch(s); m != nil {
-			return m[1]
+	ref := ""
+	switch {
+	case looseChannelID.MatchString(s) || looseHandle.MatchString(s):
+		ref = s
+	default:
+		for _, re := range channelRefRes {
+			if m := re.FindStringSubmatch(s); m != nil {
+				ref = m[1]
+				break
+			}
 		}
 	}
+	switch {
+	case strings.HasPrefix(ref, "UC"):
+		if id := strings.ReplaceAll(ref, " ", "_"); channelIDPattern.MatchString(id) {
+			return id
+		}
+	case strings.HasPrefix(ref, "@") && strings.Count(ref, " ") <= maxHandleSpaces:
+		return ref
+	}
 	return ""
+}
+
+// handleCandidates lists the handles a handle with spaces may have been: each
+// space was '_' or '.'.
+func handleCandidates(ref string) []string {
+	out := []string{""}
+	for _, r := range ref {
+		var next []string
+		for _, prefix := range out {
+			if r == ' ' {
+				next = append(next, prefix+"_", prefix+".")
+			} else {
+				next = append(next, prefix+string(r))
+			}
+		}
+		out = next
+	}
+	return out
 }
 
 // channelLibrary is a channel and its uploads, oldest first.
@@ -61,15 +102,32 @@ type channelLibrary struct {
 }
 
 // resolveChannelID turns a channel reference into a channel ID. A handle
-// costs one request the first time.
+// costs one request the first time, and one per spelling a handle with spaces
+// may have had.
 func (p *Provider) resolveChannelID(ctx context.Context, ref string) (string, error) {
 	if channelIDPattern.MatchString(ref) {
 		return ref, nil
 	}
-	if !handlePattern.MatchString(ref) {
+	if !looseHandle.MatchString(ref) {
 		return "", youtube.ErrNotFound
 	}
-	key := strings.ToLower(ref)
+	for _, handle := range handleCandidates(ref) {
+		if !handlePattern.MatchString(handle) {
+			continue
+		}
+		id, err := p.resolveHandle(ctx, handle)
+		if err == nil {
+			return id, nil
+		}
+		if !errors.Is(err, youtube.ErrNotFound) {
+			return "", err
+		}
+	}
+	return "", youtube.ErrNotFound
+}
+
+func (p *Provider) resolveHandle(ctx context.Context, handle string) (string, error) {
+	key := strings.ToLower(handle)
 	p.mu.Lock()
 	id, ok := p.handles[key]
 	p.mu.Unlock()
@@ -83,7 +141,7 @@ func (p *Provider) resolveChannelID(ctx context.Context, ref string) (string, er
 	if err != nil {
 		return "", err
 	}
-	ch, err := c.ChannelByHandle(ctx, ref)
+	ch, err := c.ChannelByHandle(ctx, handle)
 	if err != nil && !errors.Is(err, youtube.ErrNotFound) {
 		return "", err
 	}

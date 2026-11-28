@@ -51,10 +51,12 @@ var (
 	videoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 	// A watch, short or share link.
 	linkPattern = regexp.MustCompile(`(?:youtube\.com/(?:watch\?(?:[^\s]*&)?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})`)
-	// A {yt-ID}, [youtube-ID] or (yt=ID) tag.
-	tagPattern = regexp.MustCompile(`(?i)[{\[(]\s*(?:yt|youtube)(?:id)?[-=]([A-Za-z0-9_-]{11})\s*[})\]]`)
+	// A {yt-ID}, [youtube-ID] or (yt=ID) tag. Silo turns underscores in file
+	// names into spaces before a source sees them, so a space inside an ID
+	// stands for '_'.
+	tagPattern = regexp.MustCompile(`(?i)[{\[(]\s*(?:yt|youtube)(?:id)?[-=]([A-Za-z0-9_ -]{11})[})\]]`)
 	// yt-dlp's default file name ends in " [ID]".
-	trailingIDPattern = regexp.MustCompile(`\[([A-Za-z0-9_-]{11})\]\s*$`)
+	trailingIDPattern = regexp.MustCompile(`\[([A-Za-z0-9_ -]{11})\]\s*$`)
 	// A bare ID pasted into the Match dialog. It must hold a digit, '-' or
 	// '_', so an ordinary 11-letter word is not taken for one.
 	bareIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]*[0-9_-][A-Za-z0-9_-]*$`)
@@ -63,9 +65,14 @@ var (
 // VideoID finds a video ID in a search query, or returns "".
 func VideoID(query string) string {
 	query = strings.TrimSpace(query)
-	for _, re := range []*regexp.Regexp{linkPattern, tagPattern, trailingIDPattern} {
+	if m := linkPattern.FindStringSubmatch(query); m != nil {
+		return m[1]
+	}
+	for _, re := range []*regexp.Regexp{tagPattern, trailingIDPattern} {
 		if m := re.FindStringSubmatch(query); m != nil {
-			return m[1]
+			if id := strings.ReplaceAll(m[1], " ", "_"); videoIDPattern.MatchString(id) {
+				return id
+			}
 		}
 	}
 	if videoIDPattern.MatchString(query) && bareIDPattern.MatchString(query) {

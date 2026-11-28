@@ -29,6 +29,7 @@ yt-dlp writes this layout with:
 ```
 
 - **Channel ID.** yt-dlp fills it in. By hand: on the channel's page, **More about this channel → Share channel → Copy channel ID**, or use the `@handle` shown under the channel name.
+- **Handle on its own.** A folder named just the handle, such as `@RickAstleyYT`, works too. Silo turns dots and underscores in folder names into spaces, so the plugin tries each space as `_` and `.`; a handle with more than three of them needs the channel ID instead.
 - **Season folders** are optional. Silo finds each episode by its upload date across the whole show. A `Season 2009` folder works too.
 - **Two uploads on one day** are told apart by the title after the date, which yt-dlp writes exactly as YouTube shows it.
 - **Matching.** Match each channel folder once, by hand, in the Match dialog. Its episodes then link by date on their own.

@@ -115,7 +115,7 @@ func (f *fakeYouTube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 	case "/api/channels":
 		id := q.Get("id")
-		if q.Get("forHandle") == handle {
+		if h := q.Get("forHandle"); h == handle || h == "@Rick.Astley_YT" {
 			id = channel
 		}
 		if id != channel && id != kidsChan {
@@ -421,6 +421,23 @@ func TestSearchChannel(t *testing.T) {
 	}
 	if got := search(t, p, "Nobody [UCnobodynobodynobodynoBO]", itemTypeSeries); len(got) != 0 {
 		t.Fatalf("unknown channel gave %v", got)
+	}
+}
+
+func TestHandleWithSpacesResolves(t *testing.T) {
+	p, _, _ := newTestProvider(t, withKey(nil))
+	// "@Rick.Astley_YT" as Silo passes it: both '.' and '_' became spaces.
+	results := search(t, p, "@Rick Astley YT", itemTypeSeries)
+	if len(results) != 1 || results[0].GetProviderId() != channel {
+		t.Fatalf("results = %v", results)
+	}
+}
+
+func TestHandleCandidates(t *testing.T) {
+	got := handleCandidates("@a b c")
+	want := []string{"@a_b_c", "@a_b.c", "@a.b_c", "@a.b.c"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("candidates = %v, want %v", got, want)
 	}
 }
 
