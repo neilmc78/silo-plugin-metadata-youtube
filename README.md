@@ -15,7 +15,7 @@ Open **Match** on the video and pick the YouTube result. Silo only matches autom
 
 ## Channels (TV library)
 
-Each channel is a show, each year of uploads a season, and each upload an episode. Name each channel folder with its channel ID or handle, and start each file name with its upload date:
+Each channel is a show and each upload an episode, listed by its YouTube title and upload date, oldest first, with no season or episode numbers. Name each channel folder with its channel ID or handle, and start each file name with its upload date:
 
 ```
 Rick Astley [UCuAXFkgsw1L7xaCfnd5JJOw]/2009-10-25 - Never Gonna Give You Up [dQw4w9WgXcQ].mp4
@@ -30,10 +30,10 @@ yt-dlp writes this layout with:
 
 - **Channel ID.** yt-dlp fills it in. By hand: on the channel's page, **More about this channel → Share channel → Copy channel ID**, or use the `@handle` shown under the channel name.
 - **Handle on its own.** A folder named just the handle, such as `@RickAstleyYT`, works too. Silo turns dots and underscores in folder names into spaces, so the plugin tries each space as `_` and `.`; a handle with more than three of them needs the channel ID instead.
-- **Season folders** are optional in a TV Shows library: Silo finds each episode by its upload date across the whole show. In a **Mixed** library they are required, as `@RickAstleyYT/Season 2009/2009-10-25 - Title [ID].mp4`: without them Silo treats each video as a film. yt-dlp writes that with `-o "%(uploader_id)s/Season %(upload_date>%Y)s/%(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s"` (`uploader_id` is the channel's handle).
+- **Season folders** are optional in a TV Shows library. In a **Mixed** library each channel needs one, or Silo treats each video as a film: `@RickAstleyYT/Season 1/2009-10-25 - Title [ID].mp4`. The folder's name only tells Silo the channel is a show; `Season 2009` works too. yt-dlp writes that with `-o "%(uploader_id)s/Season 1/%(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s"` (`uploader_id` is the channel's handle).
 - **Two uploads on one day** are told apart by the title after the date, which yt-dlp writes exactly as YouTube shows it.
 - **Matching.** Match each channel folder once, by hand, in the Match dialog. Its episodes then link by date on their own.
-- **Episode numbers** are the upload's month and day plus its place among that day's uploads: the first upload on 25 October is episode 102501. They stay the same when YouTube removes another video.
+- **Seasons.** All of a channel's uploads sit in one season. Turn on **Seasons by year** to split big channels into one season per year instead, then refresh each channel's metadata. Episode numbers come from the upload date so they never shift; Silo shows the title and date, not the number.
 
 Channels need an API key. Listing a channel costs about one request per 25 uploads (a 2,000-video channel costs about 80), and the list is kept for 24 hours.
 

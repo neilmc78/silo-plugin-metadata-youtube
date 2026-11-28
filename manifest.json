@@ -1,13 +1,13 @@
 {
   "plugin_id": "neilmc78.metadata.youtube",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "category": "Metadata",
   "presentation": {
     "display_name": "YouTube Metadata",
     "summary": "Matches downloaded YouTube videos as films and whole channels as TV shows, with ratings that work with Silo's age limits.",
-    "description_markdown": "**Single videos** go in a movie library. The plugin finds each video by the ID in its file name: yt-dlp's default `Title [dQw4w9WgXcQ].mp4`, a `{yt-dQw4w9WgXcQ}` tag, or a watch link or ID entered in the Match dialog.\n\n**Whole channels** go in a TV library, one folder per channel named with the channel ID or handle, such as `Rick Astley [UCuAXFkgsw1L7xaCfnd5JJOw]` or `Rick Astley [@RickAstleyYT]`. Each year of uploads is a season, and files named `2009-10-25 - Title [ID].mp4` match their episode by upload date. Channels need an API key.\n\n**Age limits**: age-restricted videos are rated 18, videos and channels made for kids or on your kids' channel list are rated TV-Y, and everything else gets the default rating you choose. Silo hides unrated titles from age-limited profiles unless its unrated setting allows them.\n\nWithout an API key the plugin uses YouTube's keyless oEmbed lookup for single videos, which gives the title, channel and thumbnail. A title with no video or channel ID never calls YouTube.",
+    "description_markdown": "**Single videos** go in a movie library. The plugin finds each video by the ID in its file name: yt-dlp's default `Title [dQw4w9WgXcQ].mp4`, a `{yt-dQw4w9WgXcQ}` tag, or a watch link or ID entered in the Match dialog.\n\n**Whole channels** go in a TV library, one folder per channel named with the channel ID or handle, such as `Rick Astley [UCuAXFkgsw1L7xaCfnd5JJOw]` or `Rick Astley [@RickAstleyYT]`. Episodes show as the video's own title and upload date, oldest first, and files named `2009-10-25 - Title [ID].mp4` match their episode by upload date. Channels need an API key.\n\n**Age limits**: age-restricted videos are rated 18, videos and channels made for kids or on your kids' channel list are rated TV-Y, and everything else gets the default rating you choose. Silo hides unrated titles from age-limited profiles unless its unrated setting allows them.\n\nWithout an API key the plugin uses YouTube's keyless oEmbed lookup for single videos, which gives the title, channel and thumbnail. A title with no video or channel ID never calls YouTube.",
     "setup_markdown": "1. Create a YouTube Data API v3 key in Google Cloud Console (free), restricted to the YouTube Data API v3. Paste it under **YouTube**, save, and run **Check Connection**. Single videos also work without one.\n2. Single videos: a movie library with **YouTube** first in its metadata sources, files named `%(title)s [%(id)s].%(ext)s`.\n3. Channels: a TV library with **YouTube** first, files named `%(channel)s [%(channel_id)s]/%(upload_date>%Y-%m-%d)s - %(title)s [%(id)s].%(ext)s`. Match each channel folder once by hand.\n4. Choose a **Default rating**, and list channels that are safe for kids under **Kids' channels**.",
     "homepage_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube",
     "source_url": "https://github.com/neilmc78/silo-plugin-metadata-youtube",
@@ -48,7 +48,7 @@
       "key": "youtube",
       "title": "YouTube",
       "description": "An optional YouTube Data API key, and how videos are rated for age limits.",
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\",\"writeOnly\":true},\"daily_limit\":{\"type\":\"number\",\"minimum\":1,\"maximum\":1000000},\"default_rating\":{\"type\":\"string\"},\"kids_channels\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\",\"writeOnly\":true},\"daily_limit\":{\"type\":\"number\",\"minimum\":1,\"maximum\":1000000},\"default_rating\":{\"type\":\"string\"},\"kids_channels\":{\"type\":\"string\"},\"seasons_by_year\":{\"type\":\"boolean\"}},\"additionalProperties\":false}",
       "required": false,
       "admin_form": {
         "submit_label": "Save YouTube settings",
@@ -114,6 +114,13 @@
             "description": "The plugin stops calling the Data API after this many requests in a day (UTC). A free key allows 10,000.",
             "control": "ADMIN_FORM_CONTROL_NUMBER",
             "default_value": 9000
+          },
+          {
+            "key": "seasons_by_year",
+            "label": "Seasons by year",
+            "description": "Split each channel into one season per year of uploads. Off keeps every upload in one season. Refresh the channel's metadata after changing it.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": false
           }
         ]
       }

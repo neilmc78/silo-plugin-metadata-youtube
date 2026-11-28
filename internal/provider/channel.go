@@ -221,28 +221,61 @@ func (p *Provider) library(ctx context.Context, channelID string) (*channelLibra
 	}
 	sort.SliceStable(videos, func(i, j int) bool { return videos[i].Published.Before(videos[j].Published) })
 
-	lib = &channelLibrary{channel: ch, videos: videos, episodes: episodeNumbers(videos), at: p.now()}
+	lib = &channelLibrary{channel: ch, videos: videos, episodes: episodeNumbers(videos, p.config().SeasonsByYear), at: p.now()}
 	p.mu.Lock()
 	p.channels[channelID] = lib
 	p.mu.Unlock()
 	return lib, nil
 }
 
-// episodeNumbers numbers each upload by its UTC upload date: month and day,
-// then its place among that day's uploads, so 25 October's first upload is
-// episode 102501. Numbers stay put when YouTube removes another video, which
-// sequential numbering would not. videos must be oldest first.
-func episodeNumbers(videos []youtube.Video) map[string]int32 {
+// youTubeEpoch is the day before YouTube's first upload.
+var youTubeEpoch = time.Date(2005, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// maxPerDay bounds the uploads of one day that get their own episode number
+// in a single-season channel.
+const maxPerDay = 49
+
+// episodeNumbers numbers each upload by its UTC upload date, then its place
+// among that day's uploads. Numbers stay put when YouTube removes another
+// video, which sequential numbering would not. Silo shows titles and dates,
+// not these numbers, for a channel (episodeLabelsAirDate).
+//
+// With seasons by year, the number is the month and day: 25 October's first
+// upload is episode 102501 of the year's season. In a single season it is the
+// day counted from 2005 times 50, which stays below Silo's limit of 1,000,000
+// until 2059. videos must be oldest first.
+func episodeNumbers(videos []youtube.Video, byYear bool) map[string]int32 {
 	out := make(map[string]int32, len(videos))
 	perDay := map[string]int32{}
 	for _, v := range videos {
 		day := v.Published.UTC()
 		key := day.Format(time.DateOnly)
 		perDay[key]++
-		out[v.ID] = int32(int(day.Month())*10000+day.Day()*100) + perDay[key]
+		if byYear {
+			out[v.ID] = int32(int(day.Month())*10000+day.Day()*100) + perDay[key]
+			continue
+		}
+		days := int32(day.Sub(youTubeEpoch) / (24 * time.Hour))
+		out[v.ID] = days*(maxPerDay+1) + min(perDay[key], maxPerDay)
 	}
 	return out
 }
+
+// singleSeason is the season number of every upload when seasons are not by
+// year.
+const singleSeason = 1
+
+// seasonOf is the season an upload belongs to.
+func seasonOf(v youtube.Video, byYear bool) int32 {
+	if byYear {
+		return int32(yearOf(v.Published))
+	}
+	return singleSeason
+}
+
+// episodeLabelsAirDate asks Silo to label a channel's episodes by their title
+// and upload date instead of season and episode numbers.
+const episodeLabelsAirDate = "air_date"
 
 // requestedChannelID is the channel ID of a request about a channel.
 func requestedChannelID(providerID string, ids *structpb.Struct) string {
@@ -326,6 +359,12 @@ func (p *Provider) channelMetadata(ctx context.Context, req *pluginv1.GetMetadat
 		SeasonCount:   int32(len(seasonYears(lib.videos))),
 		ContentRating: p.channelRating(ctx, ch),
 	}
+	if !p.config().SeasonsByYear && len(lib.videos) > 0 {
+		item.SeasonCount = 1
+	}
+	if item.Metadata, err = structpb.NewStruct(map[string]any{"episode_labels": episodeLabelsAirDate}); err != nil {
+		return nil, err
+	}
 	if n := len(lib.videos); n > 0 {
 		item.Year = int32(yearOf(lib.videos[0].Published))
 		item.FirstAirDate = dateOf(lib.videos[0].Published)
@@ -345,8 +384,8 @@ func seasonYears(videos []youtube.Video) []int {
 	return years
 }
 
-// GetSeasons lists one season per year the channel uploaded in, numbered by
-// the year.
+// GetSeasons lists one season holding every upload, or with seasons by year
+// one season per year the channel uploaded in, numbered by the year.
 func (p *Provider) GetSeasons(ctx context.Context, req *pluginv1.GetSeasonsRequest) (*pluginv1.GetSeasonsResponse, error) {
 	resp := &pluginv1.GetSeasonsResponse{}
 	id := requestedChannelID(req.GetSeriesProviderId(), req.GetProviderIds())
@@ -359,6 +398,16 @@ func (p *Provider) GetSeasons(ctx context.Context, req *pluginv1.GetSeasonsReque
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !p.config().SeasonsByYear {
+		if len(lib.videos) > 0 {
+			resp.Seasons = append(resp.Seasons, &pluginv1.SeasonRecord{
+				SeasonNumber: singleSeason,
+				Title:        "Videos",
+				AirDate:      dateOf(lib.videos[0].Published),
+			})
+		}
+		return resp, nil
 	}
 	first := map[int]string{}
 	for _, v := range lib.videos {
@@ -390,8 +439,9 @@ func (p *Provider) GetEpisodes(ctx context.Context, req *pluginv1.GetEpisodesReq
 	if err != nil {
 		return nil, err
 	}
+	byYear := p.config().SeasonsByYear
 	for _, v := range lib.videos {
-		if int32(yearOf(v.Published)) != req.GetSeasonNumber() {
+		if seasonOf(v, byYear) != req.GetSeasonNumber() {
 			continue
 		}
 		ids, err := providerIDs(v.ID)

@@ -441,8 +441,8 @@ func TestHandleCandidates(t *testing.T) {
 	}
 }
 
-func TestChannelSeasonsAndEpisodes(t *testing.T) {
-	p, fake, _ := newTestProvider(t, withKey(map[string]any{fieldDefaultRating: "TV-PG"}))
+func TestChannelSeasonsByYear(t *testing.T) {
+	p, fake, _ := newTestProvider(t, withKey(map[string]any{fieldDefaultRating: "TV-PG", fieldSeasonsByYear: true}))
 	ctx := context.Background()
 
 	meta, err := p.GetMetadata(ctx, &pluginv1.GetMetadataRequest{ProviderId: channel, ItemType: itemTypeSeries})
@@ -497,6 +497,57 @@ func TestChannelSeasonsAndEpisodes(t *testing.T) {
 	}
 	if len(images.GetImages()) != 2 {
 		t.Fatalf("channel images = %v", images.GetImages())
+	}
+}
+
+func TestChannelSingleSeason(t *testing.T) {
+	p, _, _ := newTestProvider(t, withKey(nil))
+	ctx := context.Background()
+
+	meta, err := p.GetMetadata(ctx, &pluginv1.GetMetadataRequest{ProviderId: channel, ItemType: itemTypeSeries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := meta.GetItem()
+	if item.GetSeasonCount() != 1 || item.GetMetadata().AsMap()["episode_labels"] != "air_date" {
+		t.Fatalf("item = %v", item)
+	}
+
+	seasons, err := p.GetSeasons(ctx, &pluginv1.GetSeasonsRequest{SeriesProviderId: channel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seasons.GetSeasons()) != 1 || seasons.GetSeasons()[0].GetSeasonNumber() != 1 {
+		t.Fatalf("seasons = %v", seasons.GetSeasons())
+	}
+
+	episodes, err := p.GetEpisodes(ctx, &pluginv1.GetEpisodesRequest{SeriesProviderId: channel, SeasonNumber: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps := episodes.GetEpisodes()
+	if len(eps) != 120 {
+		t.Fatalf("got %d episodes, want 120", len(eps))
+	}
+	// Oldest first, numbers rising and unique, the two same-day uploads one
+	// apart.
+	seen := map[int32]bool{}
+	for i, ep := range eps {
+		if ep.GetSeasonNumber() != 1 || seen[ep.GetEpisodeNumber()] || ep.GetEpisodeNumber() >= 1000000 {
+			t.Fatalf("episode %d = %v", i, ep)
+		}
+		seen[ep.GetEpisodeNumber()] = true
+		if i > 0 && ep.GetEpisodeNumber() <= eps[i-1].GetEpisodeNumber() {
+			t.Fatalf("episode %d numbered %d after %d", i, ep.GetEpisodeNumber(), eps[i-1].GetEpisodeNumber())
+		}
+	}
+	if eps[0].GetAirDate() != "2008-12-01" || eps[len(eps)-1].GetTitle() != "Same day" ||
+		eps[len(eps)-1].GetEpisodeNumber() != eps[len(eps)-2].GetEpisodeNumber()+1 {
+		t.Fatalf("first %v, last %v", eps[0], eps[len(eps)-1])
+	}
+	// A season that does not exist is empty.
+	if none, _ := p.GetEpisodes(ctx, &pluginv1.GetEpisodesRequest{SeriesProviderId: channel, SeasonNumber: 2009}); len(none.GetEpisodes()) != 0 {
+		t.Fatalf("season 2009 = %v", none.GetEpisodes())
 	}
 }
 

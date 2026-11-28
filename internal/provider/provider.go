@@ -6,7 +6,7 @@
 // video ID in its name ("Title [dQw4w9WgXcQ].mp4", yt-dlp's default). In a TV
 // library each folder is one channel, found by the channel ID or handle in
 // its name ("Rick Astley [UCuAXFkgsw1L7xaCfnd5JJOw]"); its uploads are the
-// episodes, one season per year, matched to files by upload date. A title
+// episodes, in one season or one per year, matched to files by upload date. A title
 // with no ID costs nothing.
 package provider
 
@@ -38,6 +38,7 @@ const (
 	fieldDailyLimit    = "daily_limit"
 	fieldDefaultRating = "default_rating"
 	fieldKidsChannels  = "kids_channels"
+	fieldSeasonsByYear = "seasons_by_year"
 )
 
 const (
@@ -94,6 +95,9 @@ type Config struct {
 	// KidsChannels are channel IDs ("UC…") and handles ("@name") whose
 	// videos count as made for kids.
 	KidsChannels []string
+	// SeasonsByYear splits a channel into one season per year of uploads
+	// instead of one season holding them all.
+	SeasonsByYear bool
 }
 
 // ParseConfig reads Configure entries. Missing values take their defaults;
@@ -128,6 +132,13 @@ func ParseConfig(entries []*pluginv1.ConfigEntry) (Config, error) {
 			return Config{}, err
 		}
 		cfg.KidsChannels = parseChannelList(kids)
+		if raw, ok := values[fieldSeasonsByYear]; ok && raw != nil {
+			b, ok := raw.(bool)
+			if !ok {
+				return Config{}, fmt.Errorf("%s.%s must be a boolean", keyYouTube, fieldSeasonsByYear)
+			}
+			cfg.SeasonsByYear = b
+		}
 		if raw, ok := values[fieldDailyLimit]; ok && raw != nil {
 			n, ok := raw.(float64)
 			if !ok {
