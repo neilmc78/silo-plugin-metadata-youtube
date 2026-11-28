@@ -49,6 +49,8 @@ Every video and channel gets a content rating that Silo's profile age limits rea
 
 The default rating is unrated unless you choose one, and Silo hides unrated titles from age-limited profiles unless its unrated setting allows them. So out of the box, kids' profiles see only made-for-kids videos and your listed channels.
 
+To use it, choose the default rating and list your kids' channels in the plugin settings, give each child's profile an age limit in Silo, then refresh metadata on the YouTube library. Ratings are set when metadata is fetched, so titles fetched before a settings change keep their old rating until refreshed.
+
 A channel is rated as a whole, and its episodes take the channel's rating, as Silo rates episodes by their show. The made-for-kids flag is the uploader's own declaration.
 
 The ratings, the kids' channel list and channels all need an API key. Without one, single videos get their title, channel and thumbnail and are unrated.
